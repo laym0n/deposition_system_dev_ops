@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: "deposition"
+    orgId: 1
+    folder: "Deposition"
+    type: file
+    disableDeletion: true
+    editable: true
+    options:
+      path: /etc/grafana/dashboards

@@ -1,0 +1,17 @@
+besu/data
+data
+
+# Local environment files
+.env
+application.env
+
+# Generated secrets/artifacts (should not be committed)
+docker/nginx/certs/*.crt
+docker/nginx/certs/*.key
+docker/nginx/certs/*.pem
+web3signer/keys/*.json
+web3signer/keys/*.txt
+web3signer/keys/*.key
+web3signer/keys/*private*
+besu/config/qbft-output/
+truststore.jks

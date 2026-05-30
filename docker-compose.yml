@@ -1,0 +1,365 @@
+services:
+  nginx:
+    image: nginx:stable
+    container_name: deposition-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      - ui
+      - application
+    networks:
+      - deposition-network
+
+  ui:
+    image: ghcr.io/laym0n/deposition_system_ui/deposition-system-ui:latest
+    container_name: deposition-ui
+    restart: unless-stopped
+    # UI will be exposed via nginx at "/" (no direct host port mapping needed)
+    environment:
+      OIDC_CLIENT_ID: "deposition-client"
+      OIDC_AUTHORITY: "https://${DEPLOY_HOST}/keycloak/realms/deposition"
+      # UI calls API via nginx reverse-proxy at /api
+      API_URL: "/api"
+      ETHEREUM_RPC_URL: "https://${DEPLOY_HOST}/rpc"
+    expose:
+      - "3000"
+    networks:
+      - deposition-network
+
+  application:
+    image: ghcr.io/laym0n/deposition_system_core/application:latest
+    container_name: deposition-application
+    restart: unless-stopped
+    volumes:
+      - ./truststore.jks:/app/truststore.jks:ro
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -Djavax.net.ssl.trustStore=/app/truststore.jks -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=JKS
+    env_file:
+      # Spring Boot properties file (NOT the same as Compose .env interpolation file)
+      - ./application.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_started
+      keycloak:
+        condition: service_started
+      besu:
+        condition: service_started
+      rustfs:
+        condition: service_started
+      web3signer:
+        condition: service_started
+    networks:
+      - deposition-network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: deposition-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: deposition
+      POSTGRES_USER: deposition
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-deposition}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U deposition -d deposition" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - deposition-network
+
+  opensearch:
+    image: opensearchproject/opensearch:2.13.0
+    container_name: deposition-opensearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "true"
+      # Must be at least 8 chars (OpenSearch requirement). Set in `.env` (Compose interpolation).
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_INITIAL_ADMIN_PASSWORD}
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./data/opensearch:/usr/share/opensearch/data
+    networks:
+      - deposition-network
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:latest
+    container_name: deposition-keycloak
+    restart: unless-stopped
+    ports:
+      - "8085:8080"
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_DB: dev-file
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: "xforwarded"
+      KC_HOSTNAME: "https://${DEPLOY_HOST}/keycloak"
+      KC_HTTP_RELATIVE_PATH: "/keycloak"
+      KC_HOSTNAME_STRICT: "false"
+    command: start-dev
+    volumes:
+      - ./data/keycloak:/opt/keycloak/data
+    networks:
+      - deposition-network
+  # -----------------------------
+  # RustFS (4-node distributed)
+  # -----------------------------
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: deposition-rustfs
+    restart: unless-stopped
+    entrypoint: [ "/usr/bin/rustfs" ]
+    command:
+      - server
+      - http://rustfs/data
+      - http://rustfs2/data
+      - http://rustfs3/data
+      - http://rustfs4/data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    volumes:
+      - ./data/rustfs1:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      - deposition-network
+
+  rustfs2:
+    image: rustfs/rustfs:latest
+    container_name: deposition-rustfs2
+    restart: unless-stopped
+    entrypoint: [ "/usr/bin/rustfs" ]
+    command:
+      - server
+      - http://rustfs/data
+      - http://rustfs2/data
+      - http://rustfs3/data
+      - http://rustfs4/data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    volumes:
+      - ./data/rustfs2:/data
+    ports:
+      - "9003:9000"
+      - "9004:9001"
+    networks:
+      - deposition-network
+
+  rustfs3:
+    image: rustfs/rustfs:latest
+    container_name: deposition-rustfs3
+    restart: unless-stopped
+    entrypoint: [ "/usr/bin/rustfs" ]
+    command:
+      - server
+      - http://rustfs/data
+      - http://rustfs2/data
+      - http://rustfs3/data
+      - http://rustfs4/data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    volumes:
+      - ./data/rustfs3:/data
+    networks:
+      - deposition-network
+
+  rustfs4:
+    image: rustfs/rustfs:latest
+    container_name: deposition-rustfs4
+    restart: unless-stopped
+    entrypoint: [ "/usr/bin/rustfs" ]
+    command:
+      - server
+      - http://rustfs/data
+      - http://rustfs2/data
+      - http://rustfs3/data
+      - http://rustfs4/data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    volumes:
+      - ./data/rustfs4:/data
+    networks:
+      - deposition-network
+
+  # -----------------------------
+  # Web3Signer (kept for app compatibility: .env points to http://web3signer:9000)
+  # -----------------------------
+  web3signer:
+    image: consensys/web3signer:latest
+    container_name: deposition-web3signer
+    restart: unless-stopped
+    command: >
+      --http-listen-host=0.0.0.0 --http-listen-port=9000 --http-host-allowlist=* eth1 --chain-id=1337 --downstream-http-host=besu --downstream-http-port=8545 --keystores-path=/keys --keystores-password-file=/keys/password.txt
+    volumes:
+      - ./web3signer/keys:/keys:ro
+    depends_on:
+      - besu
+    networks:
+      - deposition-network
+
+  # -----------------------------
+  # Besu QBFT: 4 validators + 1 RPC node
+  # -----------------------------
+  besu-validator1:
+    image: hyperledger/besu:latest
+    container_name: deposition-besu-validator1
+    restart: unless-stopped
+    command: >
+      --data-path=/var/lib/besu --genesis-file=/config/genesis.json --node-private-key-file=/keys/validator1/key.priv --p2p-host=172.28.0.11 --p2p-port=30303 --rpc-http-enabled=false --rpc-ws-enabled=false --host-allowlist=* --static-nodes-file=/config/static-nodes.json
+    volumes:
+      - ./besu/data/validator1:/var/lib/besu
+      - ./besu/config:/config:ro
+      # Place generated key here after `besu operator generate-blockchain-config`:
+      #   ./besu/config/qbft-output/keys/<VALIDATOR1_ADDRESS>
+      - ./besu/config/qbft-output/keys/VALIDATOR1_ADDRESS:/keys/validator1:ro
+    networks:
+      deposition-network:
+        ipv4_address: 172.28.0.11
+
+  besu-validator2:
+    image: hyperledger/besu:latest
+    container_name: deposition-besu-validator2
+    restart: unless-stopped
+    command: >
+      --data-path=/var/lib/besu --genesis-file=/config/genesis.json --node-private-key-file=/keys/validator2/key.priv --p2p-host=172.28.0.12 --p2p-port=30303 --rpc-http-enabled=false --rpc-ws-enabled=false --host-allowlist=* --static-nodes-file=/config/static-nodes.json
+    volumes:
+      - ./besu/data/validator2:/var/lib/besu
+      - ./besu/config:/config:ro
+      - ./besu/config/qbft-output/keys/VALIDATOR2_ADDRESS:/keys/validator2:ro
+    networks:
+      deposition-network:
+        ipv4_address: 172.28.0.12
+
+  besu-validator3:
+    image: hyperledger/besu:latest
+    container_name: deposition-besu-validator3
+    restart: unless-stopped
+    command: >
+      --data-path=/var/lib/besu --genesis-file=/config/genesis.json --node-private-key-file=/keys/validator3/key.priv --p2p-host=172.28.0.13 --p2p-port=30303 --rpc-http-enabled=false --rpc-ws-enabled=false --host-allowlist=* --static-nodes-file=/config/static-nodes.json
+    volumes:
+      - ./besu/data/validator3:/var/lib/besu
+      - ./besu/config:/config:ro
+      - ./besu/config/qbft-output/keys/VALIDATOR3_ADDRESS:/keys/validator3:ro
+    networks:
+      deposition-network:
+        ipv4_address: 172.28.0.13
+
+  besu-validator4:
+    image: hyperledger/besu:latest
+    container_name: deposition-besu-validator4
+    restart: unless-stopped
+    command: >
+      --data-path=/var/lib/besu --genesis-file=/config/genesis.json --node-private-key-file=/keys/validator4/key.priv --p2p-host=172.28.0.14 --p2p-port=30303 --rpc-http-enabled=false --rpc-ws-enabled=false --host-allowlist=* --static-nodes-file=/config/static-nodes.json
+    volumes:
+      - ./besu/data/validator4:/var/lib/besu
+      - ./besu/config:/config:ro
+      - ./besu/config/qbft-output/keys/VALIDATOR4_ADDRESS:/keys/validator4:ro
+    networks:
+      deposition-network:
+        ipv4_address: 172.28.0.14
+
+  # RPC node (no validator key)
+  besu:
+    image: hyperledger/besu:latest
+    container_name: deposition-besu-rpc
+    restart: unless-stopped
+    depends_on:
+      - besu-validator1
+      - besu-validator2
+      - besu-validator3
+      - besu-validator4
+    ports:
+      - "30305:30303/tcp"
+      - "30305:30303/udp"
+      - "8545:8545"
+      - "8546:8546"
+    command: >
+      --data-path=/var/lib/besu --genesis-file=/config/genesis.json --p2p-host=172.28.0.20 --p2p-port=30303 --rpc-http-enabled=true --rpc-http-host=0.0.0.0 --rpc-http-port=8545 --rpc-http-api=ETH,NET,WEB3 --rpc-ws-enabled=true --rpc-ws-host=0.0.0.0 --rpc-ws-port=8546 --rpc-ws-api=ETH,NET,WEB3 --host-allowlist=* --static-nodes-file=/config/static-nodes.json
+    volumes:
+      - ./besu/data/rpc:/var/lib/besu
+      - ./besu/config:/config:ro
+    networks:
+      deposition-network:
+        ipv4_address: 172.28.0.20
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: deposition-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./docker/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./data/prometheus:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - deposition-network
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: deposition-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # Make Grafana work behind nginx on /grafana/
+      GF_SERVER_ROOT_URL: "/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+    volumes:
+      - ./data/grafana:/var/lib/grafana
+      - ./docker/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - deposition-network
+
+networks:
+  deposition-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
